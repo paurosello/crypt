@@ -6,7 +6,7 @@ sql:
     gen:
       blood:
         package: post.mail
-        out: ../libs/post/mail
+        out: mail
         crypt_sqlite: true
         borrow_connection: true
         omit_unused_structs: true
