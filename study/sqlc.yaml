@@ -1,0 +1,12 @@
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries.sql
+    gen:
+      blood:
+        package: post.mail
+        out: ../libs/post/mail
+        crypt_sqlite: true
+        borrow_connection: true
+        omit_unused_structs: true

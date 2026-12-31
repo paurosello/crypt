@@ -87,20 +87,20 @@ pub fn rollback_quiet(mut db: sqlite.Db) needs { sqlite.SqliteSys } {
 /// The mail revision: what `Directory`, `View`, a reader and every action name. It changes
 /// whenever mail does (messages, flags, placements, mailboxes), never for drafts or the outbox.
 pub fn revision(mut db: sqlite.Db) -> u64 needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    get_int(mut db, "SELECT n FROM meta WHERE k = 'revision'", [])?.to_u64()
+    (mail.revision(mut db)? ?? 0).to_u64()
 }
 
 /// Moves the mail revision on and answers the new one. A command that changed mail calls it
 /// exactly once, after its last change.
 pub fn bump(mut db: sqlite.Db) -> u64 needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    exec(mut db, "UPDATE meta SET n = n + 1 WHERE k = 'revision'", [])?
+    mail.bump(mut db)?
     revision(mut db)?
 }
 
 /// The next number of a named counter kept in `meta` ("label"), from 1.
 pub fn next_number(mut db: sqlite.Db, counter: str) -> i64 needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    exec(mut db, "INSERT INTO meta (k, n) VALUES (?1, 1) ON CONFLICT (k) DO UPDATE SET n = n + 1", [.Text(counter.clone())])?
-    get_int(mut db, "SELECT n FROM meta WHERE k = ?1", [.Text(counter.clone())])?
+    mail.next_number(mut db, counter)?
+    mail.counter(mut db, counter)? ?? 0
 }
 
 /// The local zone's offset from UTC at `at_ms`, in seconds, as the system's own rules give it
@@ -211,12 +211,12 @@ pub fn mailbox_id(account: str, role: str) -> str {
 
 /// Whether the account exists.
 pub fn account_exists(mut db: sqlite.Db, account: str) -> bool needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    has_row(mut db, "SELECT 1 FROM accounts WHERE id = ?1", [.Text(account.clone())])?
+    mail.account_exists(mut db, account)?.is_some()
 }
 
 /// The account's own address, lowercase; "" when the account is unknown or has none yet.
 pub fn account_address(mut db: sqlite.Db, account: str) -> str needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    find_text(mut db, "SELECT address FROM accounts WHERE id = ?1", [.Text(account.clone())])? ?? ""
+    mail.account_address(mut db, account)? ?? ""
 }
 
 /// True when a `threads` row exists even while transiently holding zero messages (during a move or migration).
@@ -226,7 +226,7 @@ pub fn thread_row_exists(mut db: sqlite.Db, account: str, thread: str) -> bool n
 
 /// Whether the account has this live conversation (at least one message).
 pub fn thread_exists(mut db: sqlite.Db, account: str, thread: str) -> bool needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    has_row(mut db, "SELECT 1 FROM threads WHERE account = ?1 AND id = ?2 AND messages > 0", [.Text(account.clone()), .Text(thread.clone())])?
+    mail.thread_exists(mut db, mail.ThreadExistsParams { account: account.clone(), id: thread.clone() })?.is_some()
 }
 
 /// SQL predicate (correlated on `threads`) matching zero-message rows still holding user metadata.
@@ -240,7 +240,7 @@ pub const THREAD_HAS_META_SQL: str = "(EXISTS (SELECT 1 FROM org_pins p WHERE p.
 
 /// The `rid` of the account's message `id`; None when there is none.
 pub fn message_rid(mut db: sqlite.Db, account: str, id: str) -> Option<i64> needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    find_int(mut db, "SELECT rid FROM messages WHERE account = ?1 AND id = ?2", [.Text(account.clone()), .Text(id.clone())])?
+    mail.message_rid(mut db, mail.MessageRidParams { account: account.clone(), id: id.clone() })?
 }
 
 priv fn add_mailbox(mut db: sqlite.Db, account: str, role: str, name: str, ordinal: i64) needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {

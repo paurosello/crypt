@@ -1,0 +1,52 @@
+namespace post
+
+pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.Malformed, std.sys.IoError, sqlite.SqliteError } {
+    let args = std.os.args()
+    let schema = std.sys.Fs.read_text("study/schema.sql")?
+    let keys = mail_keys()
+    let cases: Vec<MailCase> = [.Revision, .AccountExists, .AccountAddress, .ThreadExists, .MessageRid,
+        .CustomName, .AccountBoxes, .Bump, .NextNumber, .LabelEdit, .MailRead, .CreateBatch]
+    provide { sqlite.SqliteSys } {
+        let db = sqlite.Db.open(args[0], .ReadWrite { create: true })?
+        defer { assert (try db.close()).is_ok() }
+        db.exec(mail_setup(schema))?
+        db.exec("BEGIN IMMEDIATE")?
+        lb_insert_box(mut db, "new", "a0", "Test")?
+        assert lb_custom_name(mut db, "a0", "new")? == .Some("Test")
+        assert lb_custom_name(mut db, "a1", "new")?.is_none()
+        let duplicate = try { lb_insert_box(mut db, "other", "a0", "Test")?; false }
+            catch { err => err.kind == sqlite.ErrorKind.ConstraintUnique }
+        assert duplicate
+        lb_insert_box(mut db, "other", "a0", "After error")?
+        assert lb_custom_name(mut db, "a0", "other")? == .Some("After error")
+        db.exec("ROLLBACK")?
+        assert lb_custom_name(mut db, "a0", "new")?.is_none()
+        assert lb_custom_name(mut db, "a0", "other")?.is_none()
+        assert !thread_exists(mut db, "a0", "t64")?
+        assert account_address(mut db, "missing")? == ""
+        assert message_rid(mut db, "a1", "absent")?.is_none()
+        for work in cases {
+            let n = match work {
+                .CreateBatch => 32u64,
+                .LabelEdit | .Bump | .NextNumber if args[0] != ":memory:" => 48u64,
+                .AccountBoxes | .LabelEdit => 512u64,
+                .Bump | .NextNumber | .MailRead => 2048u64,
+                _ => 8192u64,
+            }
+            for r in 0..=ROUNDS {
+                let h = 1u64
+                let start = std.perf.now_ns()
+                if work == .CreateBatch { db.exec("BEGIN IMMEDIATE")? }
+                for i in 0..n { h = mix(h, original_mail(mut db, work, keys[(i + 137*r) % INPUTS])? ^ i) }
+                if work == .CreateBatch { db.exec("COMMIT")? }
+                let elapsed = std.perf.now_ns() - start
+                if r > 0 { std.sys.Stdio.write_out("$work,$r,$n,$elapsed,$h\n")? }
+                if work == .CreateBatch {
+                    assert get_int(mut db, "SELECT count(*) FROM mailboxes", [])? == 160
+                    db.exec("DELETE FROM mailboxes WHERE id LIKE 'a%:label:%'")?
+                }
+            }
+        }
+    }
+}

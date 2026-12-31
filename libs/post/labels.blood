@@ -2,12 +2,6 @@
 /// preview, and undo (re-creating a deleted label under a fresh id and restoring its placements).
 namespace post
 
-priv struct lb_Box {
-    id: str
-    name: str
-    role: str
-}
-
 priv struct lb_Move {
     id: str
     name_before: str
@@ -69,44 +63,19 @@ priv fn lb_name_taken(mut db: sqlite.Db, account: str, wanted: str) -> bool need
 
 /// Current name of `label` if it is a `custom` mailbox of `account`; `None` otherwise.
 priv fn lb_custom_name(mut db: sqlite.Db, account: str, label: str) -> Option<str> needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    let st = db.prepare("SELECT name FROM mailboxes WHERE id = ?1 AND account = ?2 AND role = 'custom'")?
-    defer { let _ = try st.close() }
-    st.bind_text(1, label)?
-    st.bind_text(2, account)?
-    if !st.step()? { return .None }
-    .Some(st.text(0)?)
+    mail.custom_name(mut db, mail.CustomNameParams { id: label.clone(), account: account.clone() })?
 }
 
-priv fn lb_account_boxes(mut db: sqlite.Db, account: str) -> Vec<lb_Box> needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    let out: Vec<lb_Box> = []
-    let st = db.prepare("SELECT id, name, role FROM mailboxes WHERE account = ?1 ORDER BY name ASC, id ASC")?
-    defer { let _ = try st.close() }
-    st.bind_text(1, account)?
-    while st.step()? {
-        out.push(lb_Box {
-            id: st.text(0)?,
-            name: st.text(1)?,
-            role: st.text(2)?,
-        })
-    }
-    out
+priv fn lb_account_boxes(mut db: sqlite.Db, account: str) -> Vec<mail.AccountBoxesRow> needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
+    mail.account_boxes(mut db, account)?
 }
 
 priv fn lb_insert_box(mut db: sqlite.Db, id: str, account: str, name: str) needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    let st = db.prepare("INSERT INTO mailboxes (id, account, name, role, ordinal) VALUES (?1, ?2, ?3, 'custom', 8)")?
-    defer { let _ = try st.close() }
-    st.bind_text(1, id)?
-    st.bind_text(2, account)?
-    st.bind_text(3, name)?
-    while st.step()? { () }
+    mail.insert_box(mut db, mail.InsertBoxParams { id: id.clone(), account: account.clone(), name: name.clone() })?
 }
 
 priv fn lb_set_box_name(mut db: sqlite.Db, id: str, name: str) needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
-    let st = db.prepare("UPDATE mailboxes SET name = ?1 WHERE id = ?2")?
-    defer { let _ = try st.close() }
-    st.bind_text(1, name)?
-    st.bind_text(2, id)?
-    while st.step()? { () }
+    mail.set_box_name(mut db, mail.SetBoxNameParams { id: id.clone(), name: name.clone() })?
 }
 
 priv fn lb_insert_op(mut db: sqlite.Db, verb: str, dest: str, now_ms: u64, conversations: i64) -> i64 needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
@@ -251,7 +220,7 @@ pub fn lb_rename_label(mut db: sqlite.Db, args: std.json.Value, now_ms: u64, mut
     lb_local_only(mut db, account)?
     let .Some(old_name) = lb_custom_name(mut db, account, label)? else { fail stale() }
     let new_name: str = lb_valid_name(raw_name)?
-    let boxes: Vec<lb_Box> = lb_account_boxes(mut db, account)?
+    let boxes = lb_account_boxes(mut db, account)?
     let prefix: str = "${old_name}/"
     let moves: Vec<lb_Move> = []
     moves.push(lb_Move {
@@ -403,7 +372,7 @@ pub fn lb_undo_label(mut db: sqlite.Db, args: std.json.Value, now_ms: u64, mut o
         }
         main_box
     } else if verb == "rename" {
-        let boxes: Vec<lb_Box> = lb_account_boxes(mut db, account)?
+        let boxes = lb_account_boxes(mut db, account)?
         let moves: Vec<lb_Move> = []
         let target_ids: Vec<str> = []
         for e in entries {

@@ -1,0 +1,124 @@
+namespace post
+
+// All mail data is synthetic. No route reads an account or a profile.
+priv const ACCOUNTS: u64 = 8
+priv const THREADS: u64 = 64
+priv const BOXES: u64 = 16
+priv const INPUTS: u64 = 1024
+
+priv struct Keys {
+    account: str
+    thread: str
+    message: str
+    mailbox: str
+    owner: str
+    label: str
+    changed: str
+}
+
+priv fn mail_setup(schema: str) -> str {
+    let script = "$schema\nBEGIN IMMEDIATE;\nINSERT INTO meta (k,n) VALUES ('revision',1);\n"
+    let roles = ["inbox", "sent", "drafts", "trash", "junk", "all", "flagged"]
+    for a in 0..ACCOUNTS {
+        script.push("INSERT INTO accounts VALUES ('a$a','Team $a','synthetic','Owner $a','a$a@example.invalid',120,$a,0);\n")
+        for b in 0..BOXES {
+            let role = if b < roles.len() { roles[b].clone() } else { "custom" }
+            script.push("INSERT INTO mailboxes VALUES ('a$a:b$b','a$a','Folder $b — $role','$role',$b);\n")
+        }
+        // Each live conversation has two messages. Also include one empty thread.
+        for t in 0..=THREADS {
+            let count = if t == THREADS { 0u64 } else { 2u64 }
+            script.push("INSERT INTO threads VALUES ('a$a','t$t','Thread $t','People','known',$count,$t);\n")
+            for j in 0..count {
+                let m = 2*t+j
+                script.push("INSERT INTO messages (account,id,thread,sender,address,recipients,subject,date,preview,text,html,unread,mid) VALUES ('a$a','m$m','t$t','A','a@example.invalid','Me','Thread $t',$m,'Preview','Message $m','',${j % 2},'a$a:$m');\n")
+            }
+        }
+    }
+    script.push("COMMIT;")
+    script
+}
+
+priv fn mail_keys() -> Vec<Keys> {
+    let result: Vec<Keys> = Vec.with_capacity(INPUTS)
+    for i in 0..INPUTS {
+        let v = (i * 733 + 23) % INPUTS
+        let a = v % ACCOUNTS
+        let m = v / ACCOUNTS
+        let b = (m * 5 + a) % BOXES
+        let owner = "a$a"
+        // Hit and miss a different set of keys. Rename only existing custom labels.
+        let variant = (i + i/16) % 16
+        let account = if variant == 0 { "missing" } else { owner.clone() }
+        let t = if variant == 1 { THREADS } else { m/2 }
+        let message = if variant == 2 { "absent" } else { "m$m" }
+        let custom = 7 + (i / ACCOUNTS) % (BOXES - 7)
+        result.push(Keys {
+            account: move account, thread: "t$t", message: move message, mailbox: "$owner:b$b",
+            label: "$owner:b$custom", changed: "Project $i / $custom", owner: move owner,
+        })
+    }
+    result
+}
+
+// Fixture and workloads adapted from paurosello/bloodqlc benchmarks/anomalyco.
+priv const ROUNDS: u64 = 6
+
+// Multiplication prevents periodic inputs from cancelling under repeated XOR.
+@inline @overflow(wrap)
+priv fn mix(h: u64, value: u64) -> u64 {
+    (h ^ value) * 1099511628211u64
+}
+
+@inline
+priv fn bit(v: bool) -> u64 { if v { 1 } else { 0 } }
+
+@derive(Copy, Eq, Show)
+priv enum MailCase {
+    Revision, AccountExists, AccountAddress, ThreadExists, MessageRid, CustomName, AccountBoxes,
+    Bump, NextNumber, LabelEdit, MailRead, CreateBatch,
+}
+priv fn box_hash(h: u64, id: str, name: str, role: str) -> u64 {
+    std.hash.wyhash(role, std.hash.wyhash(name, std.hash.wyhash(id, h)))
+}
+
+priv fn original_mail(mut db: sqlite.Db, work: MailCase, k: Keys) -> u64
+    needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
+    match work {
+        .Revision => revision(mut db)?,
+        .AccountExists => bit(account_exists(mut db, k.account)?),
+        .AccountAddress => std.hash.wyhash(account_address(mut db, k.account)?, 0),
+        .ThreadExists => bit(thread_exists(mut db, k.account, k.thread)?),
+        .MessageRid => (message_rid(mut db, k.account, k.message)? ?? 0).to_u64(),
+        .CustomName => std.hash.wyhash(lb_custom_name(mut db, k.account, k.mailbox)? ?? "", 0),
+        .AccountBoxes => {
+            let rows = lb_account_boxes(mut db, k.account)?
+            let h = rows.len()
+            for row in rows { h = box_hash(h, row.id, row.name, row.role) }
+            h
+        }
+        .Bump => bump(mut db)?,
+        .NextNumber => next_number(mut db, "label")?.to_u64(),
+        .CreateBatch => {
+            let num = next_number(mut db, "label")?
+            let id = "${k.owner}:label:${num}"
+            lb_insert_box(mut db, id, k.owner, "Group $num")?
+            mix(bump(mut db)?, num.to_u64())
+        }
+        .LabelEdit => {
+            db.exec("BEGIN IMMEDIATE")?
+            lb_set_box_name(mut db, k.label, k.changed)?
+            let name = lb_custom_name(mut db, k.owner, k.label)? ?? ""
+            let v = bump(mut db)?
+            db.exec("COMMIT")?
+            std.hash.wyhash(name, v)
+        }
+        .MailRead => {
+            let v = revision(mut db)?
+            let addr = account_address(mut db, k.account)?
+            let live = thread_exists(mut db, k.account, k.thread)?
+            let id = message_rid(mut db, k.account, k.message)? ?? 0
+            std.hash.wyhash(addr, mix(mix(v, bit(live)), id.to_u64()))
+        }
+    }
+}
